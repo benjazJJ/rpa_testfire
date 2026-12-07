@@ -132,3 +132,16 @@ def test_detecta_respuestas_automaticas(asunto, encabezados, esperado):
     for k, v in encabezados.items():
         m[k] = v
     assert cr.es_respuesta_automatica(m) is esperado
+
+
+@pytest.mark.parametrize("cuerpo", [
+    "ok adios\r\n\r\nEl lun, 7 dic. 2026 a la(s) 2:10 p.m., <\r\nautomatizacion_procesos@mantistcy.cl> escribió:\r\n\r\n> Hola APROBADO o RECHAZADO",
+    "ok adios\n\nEl lun, 7 dic. 2026 a la(s) 2:10 p.m., <automatizacion_procesos@mantistcy.cl>\nescribió:\n",
+    "ok adios\n\nOn Mon, Dec 7, 2026 at 2:10 PM <robot@curso.cl>\nwrote:\n",
+])
+def test_encabezado_de_gmail_partido_en_varias_lineas(cuerpo):
+    assert cr.texto_propio(cuerpo) == "ok adios"
+
+
+def test_una_frase_que_empieza_con_el_no_se_corta():
+    assert cr.texto_propio("El 7 de diciembre lo reviso\nAPROBADO") == "El 7 de diciembre lo reviso\nAPROBADO"

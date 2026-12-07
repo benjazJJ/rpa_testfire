@@ -79,6 +79,7 @@ MARCAS_CITA = [
     re.compile(r"^\s*_{5,}\s*$"),
     re.compile(r"^\s*(de|from|enviado|sent)\s*:", re.IGNORECASE),
 ]
+ENCABEZADO_PARTIDO = re.compile(r"^\s*(el|on)\s+\S+.*\d", re.IGNORECASE)  # "El lun, 7 dic. 2026 ..." / "On Mon, Dec 7, 2026 ..."
 PALABRAS_APROBADO = re.compile(r"\b(aprobado|aprobada|apruebo)\b")
 PALABRAS_RECHAZADO = re.compile(r"\b(rechazado|rechazada|rechazo)\b")
 
@@ -92,9 +93,16 @@ def sin_tildes(texto: str) -> str:
 def texto_propio(cuerpo: str) -> str:
     """Devuelve solo lo que escribió quien responde (antes del texto citado)."""
     propio = []
-    for linea in cuerpo.splitlines():
+    lineas = cuerpo.splitlines()
+    for i, linea in enumerate(lineas):
         if any(marca.search(linea) for marca in MARCAS_CITA):
             break
+        # Gmail corta su encabezado en 2 o 3 líneas: "El lun, 7 dic. 2026 ... <correo>" / "escribió:"
+        if ENCABEZADO_PARTIDO.match(linea):
+            siguiente = " ".join([linea, *lineas[i + 1:i + 3]])
+            if MARCAS_CITA[1].search(siguiente.replace("\n", " ")) or re.search(
+                    r"(escribi[oó]|wrote)\s*:", siguiente, re.IGNORECASE):
+                break
         propio.append(linea)
     return "\n".join(propio).strip()
 
