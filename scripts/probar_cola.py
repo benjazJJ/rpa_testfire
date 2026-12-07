@@ -9,6 +9,7 @@ crea las tablas si no existen y muestra cómo está la cola. No modifica casos.
 
 from __future__ import annotations
 
+import json
 import platform
 import sys
 import time
@@ -24,6 +25,15 @@ def main() -> int:
     print(f"PC: {platform.node()}\n")
     url = url_cola_compartida()
     if not url:
+        ruta = RAIZ / "config" / "config.json"
+        try:
+            json.loads(ruta.read_text(encoding="utf-8"))
+        except ValueError as error:
+            print(f"[X] config\\config.json no es un JSON válido: {error}")
+            print("    Revisa esa línea: rutas con \\\\ (dos barras), comas y comillas. Guárdalo como UTF-8.")
+            return 1
+        except OSError:
+            pass
         print('[X] config\\config.json no tiene la sección "cola": {"url": "postgresql://..."}')
         return 2
     servidor = url.split("@")[-1].split("/")[0]
