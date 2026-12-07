@@ -70,6 +70,10 @@ CREATE INDEX IF NOT EXISTS idx_cola_lote   ON cola_correos (lote);
 """
 
 
+COLUMNAS_CASO = ("id, lote, destinatario, asunto, estado, procesado_en, respuesta, respuesta_de, respuesta_en, "
+                 "recordatorios, ultimo_aviso_en, escalado_en")
+
+
 def _ahora() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
@@ -89,6 +93,9 @@ class ColaCorreos:
             # Examen final: cuántas veces se le pidió al responsable que conteste bien.
             if "recordatorios" not in existentes:
                 con.execute("ALTER TABLE cola_correos ADD COLUMN recordatorios INTEGER NOT NULL DEFAULT 0")
+            for columna in ("ultimo_aviso_en", "escalado_en"):
+                if columna not in existentes:
+                    con.execute(f"ALTER TABLE cola_correos ADD COLUMN {columna} TEXT")
 
     @contextmanager
     def _conexion(self) -> Iterator[sqlite3.Connection]:
@@ -228,17 +235,34 @@ class ColaCorreos:
         """Un caso de la cola (para saber si ya tiene decisión y cuántos recordatorios lleva)."""
         with self._conexion() as con:
             fila = con.execute(
-                "SELECT id, lote, destinatario, asunto, estado, respuesta, respuesta_de, respuesta_en, "
-                "recordatorios FROM cola_correos WHERE id = ?", (int(id_caso),)
+                f"SELECT {COLUMNAS_CASO} FROM cola_correos WHERE id = ?", (int(id_caso),)
             ).fetchone()
         return dict(fila) if fila else None
 
     def registrar_recordatorio(self, id_caso: int) -> int:
         """Suma un recordatorio enviado al caso y devuelve cuántos lleva."""
         with self._conexion() as con:
-            con.execute("UPDATE cola_correos SET recordatorios = recordatorios + 1 WHERE id = ?", (int(id_caso),))
+            con.execute("UPDATE cola_correos SET recordatorios = recordatorios + 1, ultimo_aviso_en = ? "
+                        "WHERE id = ?", (_ahora(), int(id_caso)))
             fila = con.execute("SELECT recordatorios FROM cola_correos WHERE id = ?", (int(id_caso),)).fetchone()
         return int(fila["recordatorios"]) if fila else 0
+
+    def sin_respuesta(self, horas: float) -> list[dict[str, Any]]:
+        """Casos enviados que siguen sin decisión válida desde hace más de ``horas`` (sin escalar)."""
+        corte = (datetime.now() - timedelta(hours=horas)).isoformat(timespec="seconds")
+        with self._conexion() as con:
+            filas = con.execute(
+                f"SELECT {COLUMNAS_CASO} FROM cola_correos WHERE estado = ? "
+                "AND (respuesta IS NULL OR respuesta = 'REVISAR') AND escalado_en IS NULL "
+                "AND COALESCE(ultimo_aviso_en, procesado_en) <= ? ORDER BY id",
+                (ENVIADO, corte),
+            ).fetchall()
+        return [dict(f) for f in filas]
+
+    def marcar_escalado(self, id_caso: int) -> None:
+        with self._conexion() as con:
+            con.execute("UPDATE cola_correos SET escalado_en = ? WHERE id = ? AND escalado_en IS NULL",
+                        (_ahora(), int(id_caso)))
 
     # ---------------------------------------------------------------- tracker
 
@@ -268,7 +292,8 @@ class ColaCorreos:
             filas = con.execute(
                 "SELECT id, lote, destinatario, nombre_destino, asunto, casos, prioridad, estado, "
                 "intentos, ultimo_error, creado_en, tomado_en, procesado_en, "
-                "ejecucion_performer, pc_performer, respuesta, respuesta_de, respuesta_en, recordatorios "
+                "ejecucion_performer, pc_performer, respuesta, respuesta_de, respuesta_en, recordatorios, "
+                "ultimo_aviso_en, escalado_en "
                 f"FROM cola_correos {filtro} ORDER BY id",
                 params,
             ).fetchall()

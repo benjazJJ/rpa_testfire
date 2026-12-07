@@ -102,3 +102,15 @@ def test_recordatorios_y_obtener_caso(cola):
     assert (caso["recordatorios"], caso["respuesta"]) == (2, None)
     assert cola.obtener(999) is None
     assert cola.listar()[0]["recordatorios"] == 2
+
+
+def test_sin_respuesta_y_escalado(cola):
+    cola.encolar(casos(2, adjunto=False), "L", "E")
+    for _ in range(2):
+        cola.marcar_enviado(cola.tomar_siguiente("P")["id"])
+    assert cola.sin_respuesta(24) == []  # recién enviados
+    assert [c["id"] for c in cola.sin_respuesta(0)] == [1, 2]
+    cola.registrar_respuesta(1, "APROBADO", "a1@duocuc.cl", "2026-12-07T10:00:00")
+    cola.marcar_escalado(2)
+    assert cola.sin_respuesta(0) == []
+    assert cola.obtener(2)["escalado_en"] is not None

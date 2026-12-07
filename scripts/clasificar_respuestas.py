@@ -26,6 +26,14 @@ Subproceso 4d (Evaluación 3): RECEPCIÓN Y CLASIFICACIÓN de respuestas por IMA
      - no contesta si el caso ya tiene una decisión válida (no la pisa);
      - si el aviso no se pudo enviar, deja la respuesta en la bandeja para
        intentarlo en la próxima ejecución.
+7. (Examen final) Solo vale la respuesta del responsable: el remitente debe
+   ser el destinatario del caso (o alguien de ``correo.autorizados`` o el
+   supervisor). Si escribe otra persona, su decisión no se registra, no se
+   le contesta y el correo queda en RPA_REVISAR.
+8. (Examen final) Recordatorio por falta de respuesta: los casos enviados que
+   siguen sin decisión válida después de ``correo.horas_sin_respuesta`` horas
+   reciben un recordatorio (cuenta en el mismo máximo de avisos). Agotados
+   los avisos, el caso se escala UNA vez al supervisor para revisión manual.
 
 Los correos ya clasificados salen de la bandeja de entrada, así que
 ejecutarlo de nuevo no los procesa dos veces.
@@ -181,6 +189,73 @@ def armar_recordatorio(id_caso: int, lote: str | None, para: str, remitente: str
     return mensaje
 
 
+def correo_base(direccion: str) -> str:
+    """be.palmap+pc1@duocuc.cl -> be.palmap@duocuc.cl (los alias "+" llegan a la misma bandeja)."""
+    direccion = (direccion or "").strip().lower()
+    if "@" not in direccion:
+        return direccion
+    usuario, dominio = direccion.rsplit("@", 1)
+    return f"{usuario.split('+', 1)[0]}@{dominio}"
+
+
+def es_autorizado(remitente: str, caso: dict[str, Any], autorizados: set[str]) -> bool:
+    """Solo decide el destinatario del caso (o alguien de la lista de autorizados)."""
+    quien = correo_base(remitente)
+    return quien == correo_base(caso.get("destinatario", "")) or quien in autorizados
+
+
+def _mensaje_base(id_caso: int | None, para: str, remitente: str, asunto: str) -> EmailMessage:
+    mensaje = EmailMessage()
+    mensaje["From"] = remitente
+    mensaje["To"] = para
+    mensaje["Subject"] = asunto
+    mensaje["Date"] = formatdate(localtime=True)
+    dominio = remitente.rsplit("@", 1)[-1] if "@" in remitente else "rpa-testfire.local"
+    mensaje["Message-ID"] = make_msgid(domain=dominio)
+    if id_caso is not None:
+        mensaje["X-RPA-Caso"] = str(id_caso)
+    mensaje["Auto-Submitted"] = "auto-generated"
+    return mensaje
+
+
+def armar_recordatorio_inactividad(caso: dict[str, Any], remitente: str, horas: float,
+                                   numero: int, maximo: int) -> EmailMessage:
+    """Recordatorio al responsable que no ha contestado. El asunto no lleva APROBADO/RECHAZADO."""
+    id_caso = caso["id"]
+    mensaje = _mensaje_base(id_caso, caso["destinatario"], remitente,
+                            f"{codigo_caso(id_caso)} Recordatorio: el caso sigue esperando su decisión")
+    lote = f" (lote {caso['lote']})" if caso.get("lote") else ""
+    final = ("Este es el último aviso: si no hay respuesta, el caso pasará al supervisor para revisión manual."
+             if numero >= maximo else f"Aviso {numero} de {maximo}.")
+    mensaje.set_content(
+        "Hola,\n\n"
+        f"El caso #{id_caso}{lote} le fue enviado hace más de {horas:g} horas y todavía no tiene una decisión.\n\n"
+        "Revise el Excel del correo original y responda este mismo correo escribiendo solo:\n"
+        "    APROBADO  -> las diferencias están revisadas y el caso se puede cerrar.\n"
+        "    RECHAZADO -> las diferencias deben corregirse.\n\n"
+        f"{final}\n\n"
+        "Correo generado automáticamente por el RPA TestFire (proyecto académico ATY1102)."
+    )
+    return mensaje
+
+
+def armar_escalamiento(caso: dict[str, Any], supervisor: str, remitente: str, motivo: str) -> EmailMessage:
+    """Aviso único al supervisor. Sin el código [RPA-TF #id]: su respuesta no es una decisión del caso."""
+    mensaje = _mensaje_base(None, supervisor, remitente,
+                            f"[RPA TestFire] Caso {caso['id']} sin decisión: requiere revisión manual")
+    lote = f" del lote {caso['lote']}" if caso.get("lote") else ""
+    mensaje.set_content(
+        "Hola,\n\n"
+        f"El caso {caso['id']}{lote} no tiene una decisión válida: {motivo}.\n\n"
+        f"    Responsable: {caso.get('destinatario')}\n"
+        f"    Avisos enviados: {caso.get('recordatorios') or 0}\n"
+        f"    Última respuesta: {caso.get('respuesta') or 'ninguna'}\n\n"
+        "El robot no enviará más correos por este caso. Queda para revisión manual.\n\n"
+        "Correo generado automáticamente por el RPA TestFire (proyecto académico ATY1102)."
+    )
+    return mensaje
+
+
 class RecordadorSMTP:
     """Envía los avisos por el mismo servidor SMTP del performer (una conexión por ejecución)."""
 
@@ -290,10 +365,21 @@ class BuzonIMAP:
 
 def clasificar(buzon: BuzonIMAP, cola: ColaCorreos, propio: str, bitacora: Bitacora,
                solo_leer: bool = False, maximo: int = 200, recordador=None,
-               max_recordatorios: int = 2) -> dict[str, Any]:
+               max_recordatorios: int = 2, autorizados: set[str] | None = None,
+               supervisor: str | None = None, horas_sin_respuesta: float | None = None) -> dict[str, Any]:
+    """
+    autorizados: None desactiva la validación del remitente; un set (aunque
+    esté vacío) la activa: vale el destinatario del caso más esas direcciones.
+    horas_sin_respuesta: None desactiva el recordatorio por falta de respuesta.
+    """
     resumen = {"revisados": 0, APROBADO: 0, RECHAZADO: 0, REVISAR: 0, "sin_caso": 0,
                "omitidos_propios": 0, "errores": 0, "recordatorios": 0, "escalados": 0,
-               "ignorados": 0, "detalle": []}
+               "ignorados": 0, "no_autorizados": 0, "recordatorios_sin_respuesta": 0,
+               "escalados_supervisor": 0, "detalle": []}
+    autorizados_base = None if autorizados is None else {correo_base(a) for a in autorizados if a}
+    if autorizados_base is not None and supervisor:
+        autorizados_base.add(correo_base(supervisor))
+    avisados: set[int] = set()  # casos que ya recibieron un correo en esta ejecución
     for uid in buzon.buscar_respuestas()[:maximo]:
         try:
             mensaje = buzon.leer(uid)
@@ -315,9 +401,23 @@ def clasificar(buzon: BuzonIMAP, cola: ColaCorreos, propio: str, bitacora: Bitac
             caso = cola.obtener(id_caso) if id_caso is not None and hasattr(cola, "obtener") else None
             accion = None  # qué se hizo con una respuesta no válida
 
+            if caso is not None and autorizados_base is not None and not es_autorizado(remitente, caso, autorizados_base):
+                # Escribió alguien que no es el responsable: no decide y no se le contesta.
+                resumen["no_autorizados"] += 1
+                if not solo_leer:
+                    buzon.mover(uid, CARPETAS[REVISAR])
+                resumen["detalle"].append({"caso": id_caso, "de": remitente, "decision": "NO_AUTORIZADO",
+                                           "asunto": asunto[:120]})
+                bitacora.advertencia("Recepción: caso %s, respuesta de %s, que no es el responsable (%s): "
+                                     "no se toma en cuenta%s.", id_caso, remitente, caso.get("destinatario"),
+                                     "" if solo_leer else ", movida a RPA_REVISAR")
+                continue
+
             if decision == REVISAR and caso is not None:
                 accion = _responder_no_valida(cola, mensaje, caso, remitente, propio, recordador,
-                                              max_recordatorios, solo_leer, bitacora)
+                                              max_recordatorios, solo_leer, bitacora, supervisor)
+                if accion in ("recordatorio", "escalado"):
+                    avisados.add(id_caso)
                 if accion == "reintentar":
                     # El aviso no salió: la respuesta se queda en la bandeja para la próxima ejecución.
                     resumen["errores"] += 1
@@ -344,11 +444,66 @@ def clasificar(buzon: BuzonIMAP, cola: ColaCorreos, propio: str, bitacora: Bitac
             resumen["errores"] += 1
             bitacora.advertencia("Recepción: no se pudo procesar el correo UID %s (%s). Sigue con el siguiente.",
                                  uid.decode(errors="replace"), error)
+
+    if horas_sin_respuesta is not None and hasattr(cola, "sin_respuesta"):
+        _recordar_sin_respuesta(cola, recordador, propio, bitacora, horas_sin_respuesta, max_recordatorios,
+                                supervisor, avisados, solo_leer, resumen)
     return resumen
 
 
+def _escalar(cola, caso: dict[str, Any], recordador, propio: str, supervisor: str | None, motivo: str,
+             solo_leer: bool, bitacora: Bitacora) -> bool:
+    """Avisa UNA vez al supervisor y marca el caso como escalado. True si quedó escalado."""
+    if caso.get("escalado_en"):
+        return False
+    if solo_leer:
+        bitacora.info("Recepción: caso %s se escalaría al supervisor (solo lectura).", caso["id"])
+        return True
+    if supervisor and recordador is not None:
+        try:
+            recordador.enviar(armar_escalamiento(caso, supervisor, propio, motivo))
+        except Exception as error:
+            bitacora.advertencia("Recepción: no se pudo avisar al supervisor por el caso %s (%s); "
+                                 "se reintenta en la próxima ejecución.", caso["id"], error)
+            return False
+    cola.marcar_escalado(caso["id"])
+    bitacora.advertencia("Recepción: caso %s escalado al supervisor %s: %s.", caso["id"],
+                         supervisor or "(sin correo configurado)", motivo)
+    return True
+
+
+def _recordar_sin_respuesta(cola, recordador, propio: str, bitacora: Bitacora, horas: float, max_recordatorios: int,
+                            supervisor: str | None, avisados: set[int], solo_leer: bool,
+                            resumen: dict[str, Any]) -> None:
+    """Recordatorio a los responsables que no contestan; agotados los avisos, escala al supervisor."""
+    for caso in cola.sin_respuesta(horas):
+        if caso["id"] in avisados:
+            continue  # ya recibió un correo en esta misma ejecución
+        try:
+            enviados = int(caso.get("recordatorios") or 0)
+            if enviados >= max_recordatorios:
+                if _escalar(cola, caso, recordador, propio, supervisor,
+                            f"sin respuesta válida después de {enviados} avisos", solo_leer, bitacora):
+                    resumen["escalados_supervisor"] += 1
+                continue
+            if recordador is None:
+                continue
+            numero = enviados + 1
+            if not solo_leer:
+                recordador.enviar(armar_recordatorio_inactividad(caso, propio, horas, numero, max_recordatorios))
+                cola.registrar_recordatorio(caso["id"])
+            resumen["recordatorios_sin_respuesta"] += 1
+            bitacora.info("Recepción: caso %s sin respuesta hace más de %g h -> recordatorio %s de %s a %s%s.",
+                          caso["id"], horas, numero, max_recordatorios, caso["destinatario"],
+                          " (solo lectura)" if solo_leer else "")
+        except Exception as error:  # un caso que falla no detiene a los demás
+            resumen["errores"] += 1
+            bitacora.advertencia("Recepción: no se pudo enviar el recordatorio del caso %s (%s).", caso["id"], error)
+
+
 def _responder_no_valida(cola, mensaje, caso: dict[str, Any], remitente: str, propio: str, recordador,
-                         max_recordatorios: int, solo_leer: bool, bitacora: Bitacora) -> str:
+                         max_recordatorios: int, solo_leer: bool, bitacora: Bitacora,
+                         supervisor: str | None = None) -> str:
     """
     Decide qué hacer con una respuesta que no es APROBADO ni RECHAZADO y, si
     corresponde, envía el aviso. Devuelve: recordatorio, escalado,
@@ -365,7 +520,9 @@ def _responder_no_valida(cola, mensaje, caso: dict[str, Any], remitente: str, pr
     enviados = int(caso.get("recordatorios") or 0)
     if enviados >= max_recordatorios:
         bitacora.advertencia("Recepción: caso %s sigue sin respuesta válida tras %s avisos: queda para "
-                             "revisión manual (no se envían más correos).", id_caso, enviados)
+                             "revisión manual (no se le envían más correos).", id_caso, enviados)
+        _escalar(cola, caso, recordador, propio, supervisor,
+                 f"respondió sin APROBADO ni RECHAZADO después de {enviados} avisos", solo_leer, bitacora)
         return "escalado"
     if recordador is None:
         return "sin_recordador"
@@ -397,7 +554,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--id-ejecucion", default=None)
     parser.add_argument("--sin-sheets", action="store_true")
     parser.add_argument("--sin-recordatorios", action="store_true",
-                        help="No responder las respuestas no válidas (solo clasificarlas)")
+                        help="No enviar avisos ni recordatorios (solo clasificar)")
+    parser.add_argument("--horas-sin-respuesta", type=float, default=None,
+                        help="Horas sin respuesta antes de recordar (por defecto config.json o 24; 0 para la demo)")
+    parser.add_argument("--sin-validar-remitente", action="store_true",
+                        help="Acepta decisiones de cualquier remitente (solo para pruebas)")
     args = parser.parse_args(argv)
 
     bitacora = Bitacora(args.id_ejecucion or crear_id_ejecucion(), usar_sheets=not args.sin_sheets)
@@ -418,9 +579,14 @@ def main(argv: list[str] | None = None) -> int:
 
     recordador = None if args.sin_recordatorios else RecordadorSMTP(config)
     try:
+        horas = (args.horas_sin_respuesta if args.horas_sin_respuesta is not None
+                 else config.get("horas_sin_respuesta", 24))
         resumen = clasificar(buzon, abrir_cola(args.cola), config["remitente"], bitacora,
                              solo_leer=args.solo_leer, maximo=args.max, recordador=recordador,
-                             max_recordatorios=int(config.get("max_recordatorios", 2)))
+                             max_recordatorios=int(config.get("max_recordatorios", 2)),
+                             autorizados=None if args.sin_validar_remitente else set(config.get("autorizados") or []),
+                             supervisor=config.get("supervisor"),
+                             horas_sin_respuesta=None if args.sin_recordatorios else float(horas))
     finally:
         buzon.cerrar()
         if recordador is not None:
@@ -431,7 +597,9 @@ def main(argv: list[str] | None = None) -> int:
         "Recepción", "Clasificar respuestas" + (" (solo lectura)" if args.solo_leer else ""), estado,
         f"{resumen['revisados']} respuestas: {resumen[APROBADO]} aprobadas, {resumen[RECHAZADO]} rechazadas, "
         f"{resumen[REVISAR]} no válidas ({resumen['recordatorios']} avisos enviados, "
-        f"{resumen['escalados']} a revisión manual), {resumen['errores']} con error",
+        f"{resumen['escalados']} a revisión manual), {resumen['no_autorizados']} de remitentes no autorizados, "
+        f"{resumen['recordatorios_sin_respuesta']} recordatorios por falta de respuesta, "
+        f"{resumen['escalados_supervisor']} escalados al supervisor, {resumen['errores']} con error",
         inicio, registros=resumen["revisados"],
     )
     print(json.dumps({"ok": True, "id_ejecucion": bitacora.id_ejecucion, **resumen}, ensure_ascii=False))

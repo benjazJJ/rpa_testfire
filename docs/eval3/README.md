@@ -150,6 +150,14 @@ Controles para no caer en bucles ni en spam:
 
 Cada aviso se cuenta en la columna `recordatorios` de la cola (hoja *Seguimiento de envíos*) y aparece en el resumen al supervisor. No hay que reimportar el robot: el bloque 4d ya llama a `clasificar.bat`. Basta con `git pull` en el PC procesador.
 
+### Examen final: tres mejoras más
+
+1. **Recordatorio por falta de respuesta.** Si un caso enviado lleva más de `horas_sin_respuesta` (24 por defecto) sin decisión, el Procesador reenvía un recordatorio. Comparte el tope `max_recordatorios` con los avisos por respuesta no válida; agotado el tope, avisa **una vez** al `supervisor` y no vuelve a escribir. Para la demo: `--horas-sin-respuesta 0`.
+2. **Solo vale la respuesta del responsable.** La decisión solo cuenta si el remitente es el destinatario del caso (sin importar mayúsculas ni alias `+pc2`), el `supervisor` o alguien de `autorizados`. Si contesta otra persona, el correo va a `RPA_REVISAR`, no se registra y no se le responde. `--sin-validar-remitente` lo desactiva (solo pruebas).
+3. **Lote según el contenido extraído.** El lote por defecto es `LOTE_<fecha>_<huella>`, donde la huella es un SHA-256 de las excepciones leídas (sin el monto en CLP). Si varios PCs encolan la misma tabla, el primero crea los casos y los demás encolan 0.
+
+Pruebas: `tests/test_mejoras_examen.py` (10) y `test_sin_respuesta_y_escalado` en Postgres.
+
 ## Modo horario: encender y apagar los robots
 
 Los robots corren solos solo si alguien los enciende, así no llegan avisos todos los días.

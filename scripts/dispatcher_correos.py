@@ -29,6 +29,7 @@ stdout: UNA línea JSON con el resumen. Salida 0 si encoló, 2 si falló.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 import time
@@ -71,6 +72,27 @@ def leer_excepciones(excel: Path) -> list[dict[str, Any]]:
         )
         excepciones.append(registro)
     return excepciones
+
+
+CAMPOS_HUELLA = ("id_transaccion", "estado_conciliacion", "accion", "monto", "id_cuenta")
+
+
+def huella_excepciones(excepciones: list[dict[str, Any]]) -> str:
+    """
+    Huella del CONTENIDO extraído (examen final). Si dos o más encoladores leen
+    la misma tabla, generan la misma huella, el mismo lote y la misma clave por
+    caso: el primero encola y los demás ven "ya existían". No usa monto_clp,
+    para que un dólar distinto (API o caché) no cambie la huella.
+    """
+    filas = sorted(
+        "|".join(str(e.get(c) if e.get(c) is not None else "") for c in CAMPOS_HUELLA) for e in excepciones
+    )
+    return hashlib.sha256("\n".join(filas).encode("utf-8")).hexdigest()[:8]
+
+
+def nombre_lote(excepciones: list[dict[str, Any]], ahora: datetime | None = None) -> str:
+    """LOTE_<fecha>_<huella>: mismo día + mismo contenido = mismo lote."""
+    return f"LOTE_{(ahora or datetime.now()):%Y%m%d}_{huella_excepciones(excepciones)}"
 
 
 def cargar_destinatarios(argumento: str | None) -> list[str]:
@@ -178,7 +200,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--excel", type=Path, help="reporte_final_X.xlsx (por defecto, el más reciente de la salida)")
     parser.add_argument("--modo", choices=["agrupado", "por-caso"], default="agrupado")
     parser.add_argument("--destinatarios", help="Correos separados por coma (si no, config.json)")
-    parser.add_argument("--lote", help="Nombre del lote (por defecto, fecha y hora)")
+    parser.add_argument("--lote", help="Nombre del lote (por defecto, fecha + huella del contenido)")
     parser.add_argument("--sin-adjunto", action="store_true", help="No adjuntar el Excel (modo agrupado)")
     parser.add_argument("--cola", type=Path, default=None,
                         help="SQLite local para pruebas (por defecto: Neon si está en config.json)")
@@ -202,7 +224,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             if not args.excel:
                 raise ValueError("Falta --excel (o usa --demo-volumen).")
-            lote = args.lote or f"LOTE_{datetime.now():%Y%m%d_%H%M%S}"
+            lote = args.lote or nombre_lote(excepciones)
             destinatarios = cargar_destinatarios(args.destinatarios)
             if not destinatarios:
                 destinatarios = [f"analista{n}@example.com" for n in range(1, 4)]
