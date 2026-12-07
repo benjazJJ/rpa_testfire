@@ -91,3 +91,14 @@ def test_errores_reintentos_y_respuestas(cola):
     fila = cola.listar()[0]
     assert (fila["estado"], fila["respuesta"]) == ("FALLIDO", "APROBADO")
     assert isinstance(fila["creado_en"], str)  # exportable a Excel
+
+
+def test_recordatorios_y_obtener_caso(cola):
+    cola.encolar(casos(1, adjunto=False), "L", "E")
+    assert cola.obtener(1)["recordatorios"] == 0
+    assert cola.registrar_recordatorio(1) == 1
+    assert cola.registrar_recordatorio(1) == 2
+    caso = cola.obtener(1)
+    assert (caso["recordatorios"], caso["respuesta"]) == (2, None)
+    assert cola.obtener(999) is None
+    assert cola.listar()[0]["recordatorios"] == 2

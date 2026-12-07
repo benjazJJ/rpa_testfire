@@ -130,6 +130,26 @@ La cola vive en una base Postgres gratuita en Neon, así los dos PC ven los mism
 
 `scripts\probar_cola.bat` comprueba en cualquier momento que el PC llega a Neon (puerto 5432).
 
+## Examen final: respuestas no válidas
+
+Si el responsable contesta algo que no es **APROBADO** ni **RECHAZADO** (por ejemplo "ok", "lo veo mañana" o una pregunta), el Procesador (subproceso 4d) le responde automáticamente:
+
+- le muestra lo que escribió;
+- le explica que el robot solo acepta APROBADO o RECHAZADO y que cualquier otro texto no se toma en cuenta;
+- el asunto conserva el código `[RPA-TF #id]`, así su siguiente respuesta se reconoce igual.
+
+Controles para no caer en bucles ni en spam:
+
+| Regla | Comportamiento |
+|---|---|
+| Máximo de avisos por caso | `correo.max_recordatorios` en config.json (2 por defecto). Después el caso queda para **revisión manual**, sin más correos |
+| Respuestas automáticas | Fuera de oficina, rebotes o correos con `Auto-Submitted`: no se contestan |
+| Caso ya decidido | Si ya tenía APROBADO o RECHAZADO, un "gracias" posterior no cambia la decisión ni genera aviso |
+| Falla el envío del aviso | La respuesta se queda en la bandeja y se reintenta en la próxima ejecución |
+| El propio aviso | Lleva `Auto-Submitted: auto-replied` y no usa las palabras clave en el asunto |
+
+Cada aviso se cuenta en la columna `recordatorios` de la cola (hoja *Seguimiento de envíos*) y aparece en el resumen al supervisor. No hay que reimportar el robot: el bloque 4d ya llama a `clasificar.bat`. Basta con `git pull` en el PC procesador.
+
 ## Modo horario: encender y apagar los robots
 
 Los robots corren solos solo si alguien los enciende, así no llegan avisos todos los días.

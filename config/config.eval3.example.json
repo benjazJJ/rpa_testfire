@@ -9,14 +9,28 @@
     "usuario": "automatizacion_procesos@mantistcy.cl",
     "clave": "COMPLETAR (la de la diapositiva; o usar la variable de entorno RPA_CORREO_CLAVE)",
     "remitente": "automatizacion_procesos@mantistcy.cl",
-    "destinatarios": ["be.palmap@duocuc.cl", "COMPLETAR correo de Gustavo"],
-    "supervisor": "be.palmap@duocuc.cl"
+    "destinatarios": [
+      "be.palmap@duocuc.cl",
+      "COMPLETAR correo de Gustavo"
+    ],
+    "supervisor": "be.palmap@duocuc.cl",
+    "max_recordatorios": 2
   },
   "ejecucion": {
     "rocketbot_exe": "C:\\Rocketbot\\rocketbot.exe",
     "robot": "RPA_TestFire_Eval3",
     "db": "C:\\Rocketbot\\robot.db",
-    "horario": {"dias": [0, 1, 2, 3, 4], "desde": "08:00", "hasta": "18:00"},
+    "horario": {
+      "dias": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "desde": "08:00",
+      "hasta": "18:00"
+    },
     "tiempo_maximo_min": 30
   }
 }

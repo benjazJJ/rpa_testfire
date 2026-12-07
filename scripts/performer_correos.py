@@ -126,7 +126,7 @@ def exportar_tracker(cola: ColaCorreos, excel: Path, lote: str | None, bitacora:
         hoja.append([])
         columnas = ["id", "lote", "destinatario", "asunto", "casos", "prioridad", "estado", "intentos",
                     "ultimo_error", "creado_en", "tomado_en", "procesado_en", "ejecucion_performer", "pc_performer",
-                    "respuesta", "respuesta_de", "respuesta_en"]
+                    "respuesta", "respuesta_de", "respuesta_en", "recordatorios"]
         hoja.append(columnas)
         for celda in hoja[4]:
             celda.font = Font(bold=True)

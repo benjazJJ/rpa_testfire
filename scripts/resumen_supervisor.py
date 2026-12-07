@@ -109,7 +109,8 @@ def main(argv: list[str] | None = None) -> int:
     # Modo horario: el Procesador corre cada 30 min. Si el lote y sus estados son los
     # mismos que en el último resumen, no se vuelve a avisar al supervisor.
     lote = cola.ultimo_lote()
-    respuestas = sorted((str(f["id"]), f.get("respuesta") or "") for f in cola.listar(lote) if f.get("respuesta"))
+    respuestas = sorted((str(f["id"]), f.get("respuesta") or "", int(f.get("recordatorios") or 0))
+                        for f in cola.listar(lote) if f.get("respuesta"))
     firma = json.dumps({"lote": lote, "estados": cola.resumen(lote), "respuestas": respuestas}, sort_keys=True)
     ruta_firma = salida / "resumen_ultimo.json"
     if not args.siempre and not args.excel and ruta_firma.exists() \
@@ -145,9 +146,10 @@ def main(argv: list[str] | None = None) -> int:
         f"- Correos a responsables: {resumen['ENVIADO']} enviados, {resumen['ERROR']} por reintentar, "
         f"{resumen['FALLIDO']} fallidos, {resumen['PENDIENTE']} pendientes\n"
         f"- Respuestas de los responsables: "
-        f"{sum(r == 'APROBADO' for _, r in respuestas)} aprobadas, "
-        f"{sum(r == 'RECHAZADO' for _, r in respuestas)} rechazadas, "
-        f"{sum(r == 'REVISAR' for _, r in respuestas)} por revisar\n\n"
+        f"{sum(r == 'APROBADO' for _, r, _ in respuestas)} aprobadas, "
+        f"{sum(r == 'RECHAZADO' for _, r, _ in respuestas)} rechazadas, "
+        f"{sum(r == 'REVISAR' for _, r, _ in respuestas)} no válidas "
+        f"({sum(n for _, _, n in respuestas)} avisos enviados pidiendo APROBADO o RECHAZADO)\n\n"
         "Se adjunta el reporte final con las hojas Discrepancias, Referencia externa y "
         "Seguimiento de envíos.\n\n"
         "Correo generado automáticamente por el RPA TestFire (proyecto académico ATY1102)."

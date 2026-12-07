@@ -86,6 +86,9 @@ class ColaCorreos:
             for columna in ("respuesta", "respuesta_de", "respuesta_en"):
                 if columna not in existentes:
                     con.execute(f"ALTER TABLE cola_correos ADD COLUMN {columna} TEXT")
+            # Examen final: cuántas veces se le pidió al responsable que conteste bien.
+            if "recordatorios" not in existentes:
+                con.execute("ALTER TABLE cola_correos ADD COLUMN recordatorios INTEGER NOT NULL DEFAULT 0")
 
     @contextmanager
     def _conexion(self) -> Iterator[sqlite3.Connection]:
@@ -221,6 +224,22 @@ class ColaCorreos:
             )
             return cursor.rowcount == 1
 
+    def obtener(self, id_caso: int) -> dict[str, Any] | None:
+        """Un caso de la cola (para saber si ya tiene decisión y cuántos recordatorios lleva)."""
+        with self._conexion() as con:
+            fila = con.execute(
+                "SELECT id, lote, destinatario, asunto, estado, respuesta, respuesta_de, respuesta_en, "
+                "recordatorios FROM cola_correos WHERE id = ?", (int(id_caso),)
+            ).fetchone()
+        return dict(fila) if fila else None
+
+    def registrar_recordatorio(self, id_caso: int) -> int:
+        """Suma un recordatorio enviado al caso y devuelve cuántos lleva."""
+        with self._conexion() as con:
+            con.execute("UPDATE cola_correos SET recordatorios = recordatorios + 1 WHERE id = ?", (int(id_caso),))
+            fila = con.execute("SELECT recordatorios FROM cola_correos WHERE id = ?", (int(id_caso),)).fetchone()
+        return int(fila["recordatorios"]) if fila else 0
+
     # ---------------------------------------------------------------- tracker
 
     def resumen(self, lote: str | None = None) -> dict[str, int]:
@@ -249,7 +268,7 @@ class ColaCorreos:
             filas = con.execute(
                 "SELECT id, lote, destinatario, nombre_destino, asunto, casos, prioridad, estado, "
                 "intentos, ultimo_error, creado_en, tomado_en, procesado_en, "
-                "ejecucion_performer, pc_performer, respuesta, respuesta_de, respuesta_en "
+                "ejecucion_performer, pc_performer, respuesta, respuesta_de, respuesta_en, recordatorios "
                 f"FROM cola_correos {filtro} ORDER BY id",
                 params,
             ).fetchall()
